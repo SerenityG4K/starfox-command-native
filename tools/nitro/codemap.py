@@ -92,7 +92,7 @@ THUMB = 1
 TRACE = bool(os.environ.get("CODEMAP_TRACE"))   # journal détaillé de la file d'exploration (diagnostic)
 
 LEVEL = {"entrée": 2, "irq": 2, "NitroMain": 2, "ctor": 2, "registre": 2, "bl": 2, "blx": 2, "pool": 2,
-         "manuel": 2, "queue": 2, "ptr": 1, "prologue": 0, "ptr-arm": 0, "ptr-code": 0,
+         "manuel": 2, "queue": 2, "ptr": 1, "prologue-arm": 1, "prologue": 0, "ptr-arm": 0, "ptr-code": 0,
          "pool-faible": -1, "bl-faible": -1, "blx-faible": -1, "queue-faible": -1}
 
 
@@ -178,6 +178,12 @@ class CodeMap:
         self.watch: int | None = None           # adresse à expliquer (diagnostic --why)
         self.repaired = (0, 0, 0)               # (fonctions ré-explorées, blocs coupés, sorties sans étiquette)
         self.unlabeled: list[tuple[int, int, int, int | None]] = []   # (fonction, bloc, cible, propriétaire de la cible)
+        # la zone sécurisée de l'ARM9 (ses 2 premiers Ko) : des octets de remplissage aléatoires, où ne vivent que
+        # quelques talons d'appel système (`svc n ; bx lr`) que le vrai code atteint par `bl`
+        self.secure: tuple[int, int] | None = None
+        self.refused: set[tuple[int, int]] = set()   # (adresse, mode) : conjectures écartées pour de bon
+        self.purged = 0                         # pointeurs Thumb nés d'instructions ARM, retirés en fin de carte
+        self.external_ptrs: set[int] = set()    # entrées Thumb désignées par des mots d'autres régions (overlays)
         self.cs_arm = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_ARM)
         self.cs_thumb = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB)
         for engine in (self.cs_arm, self.cs_thumb):
@@ -187,6 +193,13 @@ class CodeMap:
     # ------------------------------------------------------------------ utilitaires
     def in_code(self, addr: int) -> bool:
         return any(r.contains(addr) for r in self.code_regions)
+
+    def in_secure(self, addr: int) -> bool:
+        return self.secure is not None and self.secure[0] <= addr < self.secure[1]
+
+    # seules origines admises dans la zone sécurisée : le flot du vrai code (ses octets de remplissage feraient
+    # sinon des pointeurs, des prologues et des pools à foison)
+    SECURE_ORIGINS = {"entrée", "bl", "blx", "queue", "manuel"}
 
     def region_name(self, addr: int) -> str:
         r = self.memory.region_of(addr)
@@ -207,6 +220,12 @@ class CodeMap:
         if mode == ARM and addr & 3:
             return
         if not self.in_code(addr) or addr in self.functions:
+            return
+        if (addr, mode) in self.refused:
+            self._why(addr, addr, f"amorce {origin} ignorée : écartée pour de bon")
+            return
+        if self.in_secure(addr) and origin not in self.SECURE_ORIGINS:
+            self._why(addr, addr, f"amorce {origin} refusée : zone sécurisée (remplissage aléatoire)")
             return
         if origin not in self.FLOW_ORIGINS and not self.plausible_target(addr, mode):
             return  # une chaîne de caractères, ou des octets qui ne se décodent pas
@@ -1220,7 +1239,7 @@ class CodeMap:
             best = self.seen_seeds.get(addr)
             if best is not None and LEVEL[best[1]] > LEVEL[origin]:
                 origin = best[1]   # une proposition plus sûre est arrivée pendant l'attente
-            if addr in self.functions:
+            if addr in self.functions or (addr, mode) in self.refused:
                 continue
             if addr in self.phantoms:
                 self._why(addr, addr, f"amorce ignorée : écartée par 0x{self.phantoms[addr]:08X}")
@@ -1256,6 +1275,22 @@ class CodeMap:
                 self.entries.discard(addr)
                 self.release_phantoms(addr)
                 continue
+            # huit octets nuls ne commencent aucune fonction (`andeq r0, r0, r0`, `movs r0, r0`) : c'est du
+            # remplissage, que vise un appel d'un autre overlay du même emplacement
+            if origin != "manuel" and self.memory.read(addr, 8) == bytes(8):
+                self._why_fn(fn, "refusée : elle commence par huit octets nuls")
+                self.entries.discard(addr)
+                self.release_phantoms(addr)
+                continue
+            # une conjecture Thumb, ou un appel venu d'un autre overlay du même emplacement, qui tombe sur du code
+            # ARM : quatre mots alignés de suite dont le quartet haut est 0xE (une instruction toujours exécutée),
+            # ce qu'aucune vraie fonction Thumb de la carte ne présente. L'appel visait l'overlay voisin
+            # (l'overlay 0, pour les fragments de l'overlay 1) ; ses fragments étouffaient la vraie fonction ARM.
+            if mode == THUMB and (external or level < 2) and origin != "manuel" and self.arm_words(addr):
+                self._why_fn(fn, "refusée : du code ARM lu en Thumb (quatre mots en 0xE…)")
+                self.entries.discard(addr)
+                self.release_phantoms(addr)
+                continue
             # un pointeur de données, ou un appel venu d'un autre overlay du même emplacement (qui
             # visait le code d'un autre), qui tombe sur du texte
             if (origin in ("pool", "pool-faible", "ptr", "ptr-code", "ptr-arm") or external) and self.text_like(fn):
@@ -1265,7 +1300,7 @@ class CodeMap:
                 continue
             # les origines de données (un pool ou un mot qui pointe ici) ne prouvent pas du code :
             # une vtable ou une table de rappels en est la cible la plus fréquente
-            if (level < 2 or origin in ("pool", "ptr", "ptr-code", "ptr-arm", "prologue"))                     and self.pointer_table_like(fn):
+            if (level < 2 or origin in ("pool", "ptr", "ptr-code", "ptr-arm", "prologue", "prologue-arm"))                     and self.pointer_table_like(fn):
                 self._why_fn(fn, "refusée : une table de pointeurs, pas du code")
                 self.entries.discard(addr)
                 self.release_phantoms(addr)
@@ -1383,6 +1418,8 @@ class CodeMap:
             for off in range(0, len(d) - 3, 4):
                 v = struct.unpack_from("<I", d, off)[0]
                 addr = reg.base + off
+                if self.in_secure(addr):
+                    continue        # des octets aléatoires : leurs « pointeurs » ne désignent rien
                 in_data = off >= code_end
                 if v & 1 and self.in_code(v & ~1):
                     if in_data or addr in self.pools or off in vtable:
@@ -1407,7 +1444,80 @@ class CodeMap:
         if first.cc not in (cs_arm.ARM_CC_AL, cs_arm.ARM_CC_INVALID) and first.mnemonic not in ("b", "bx"):
             return False
         odd = sum(1 for i in insns if i.cc in (cs_arm.ARM_CC_VS, cs_arm.ARM_CC_VC) and i.mnemonic != "b")
-        return odd == 0
+        return odd == 0 and not self.arm_frame_dependent(addr)
+
+    def arm_words(self, addr: int, n: int = 4) -> bool:
+        """Les `n` mots alignés à partir de `addr` ont tous la forme d'une instruction ARM toujours exécutée."""
+        base = addr & ~3
+        for i in range(n):
+            v = self.memory.u32(base + 4 * i)
+            if v is None or v >> 28 != 0xE:
+                return False
+        return True
+
+    def arm_frame_dependent(self, addr: int) -> bool:
+        """Le code ARM en `addr` suppose le cadre d'une fonction déjà ouverte : il lit un registre préservé
+        (r4-r11) avant de l'écrire, ou dépile sans avoir empilé. Une fonction ne commence pas ainsi : un mot
+        de données égal à cette adresse (0x02006400, une constante ronde) désigne le milieu d'une fonction,
+        qu'il couperait. Un rangement (`push`, `stm`) lit ces registres pour les sauver : il clôt l'examen."""
+        written: set[int] = set()
+        for insn in self.disasm(addr, ARM, 24):
+            if insn.id in (cs_arm.ARM_INS_PUSH, cs_arm.ARM_INS_STMDB, cs_arm.ARM_INS_STM,
+                           cs_arm.ARM_INS_STMDA, cs_arm.ARM_INS_STMIB):
+                return False
+            ops = insn.operands
+            if insn.id in (cs_arm.ARM_INS_SUB, cs_arm.ARM_INS_ADD) and ops \
+                    and ops[0].type == cs_arm.ARM_OP_REG and ops[0].reg == cs_arm.ARM_REG_SP:
+                return insn.id == cs_arm.ARM_INS_ADD
+            if insn.id in (cs_arm.ARM_INS_POP, cs_arm.ARM_INS_LDM) and ops \
+                    and ops[0].type == cs_arm.ARM_OP_REG and ops[0].reg == cs_arm.ARM_REG_SP:
+                return True
+            try:
+                regs_read, regs_write = insn.regs_access()
+            except Exception:
+                return False
+            if any(r in self.FRAME_REGS and r not in written for r in regs_read):
+                return True
+            written.update(regs_write)
+            branch = insn.id in (cs_arm.ARM_INS_B, cs_arm.ARM_INS_BL, cs_arm.ARM_INS_BLX)
+            if (cs_arm.ARM_REG_PC in regs_write and not branch) or insn.id == cs_arm.ARM_INS_BX \
+                    or (insn.id == cs_arm.ARM_INS_B and insn.cc in (cs_arm.ARM_CC_AL, cs_arm.ARM_CC_INVALID)):
+                break
+        return False
+
+    def purge_instruction_pointers(self, region_names: list[str]) -> int:
+        """Une fonction Thumb née d'un « pointeur » (un mot impair qui désigne du code) dont chaque occurrence
+        est au milieu d'une instruction ARM connue n'a pas de pointeur : ce mot est une instruction
+        (`andeq r4, r3, #1` s'écrit 0x02034001). Elle coupait une vraie fonction ; on la retire, et la
+        réparation rend son code à la fonction qu'elle coupait. Les mots des autres régions ne sont pas
+        lus ici : une fonction née d'ailleurs (`external`, `external_ptrs`) est laissée telle quelle."""
+        cibles = {e: f for e, f in self.functions.items()
+                  if f.mode == THUMB and f.origin in ("ptr", "ptr-code") and not f.external
+                  and e not in self.external_ptrs and any(self.memory.region(n).contains(e) for n in region_names)}
+        if not cibles:
+            return 0
+        sources: dict[int, list[int]] = {}
+        for name in region_names:
+            reg = self.memory.region(name)
+            d = reg.data
+            for off in range(0, len(d) - 3, 4):
+                v = struct.unpack_from("<I", d, off)[0]
+                if v & 1 and (v & ~1) in cibles:
+                    sources.setdefault(v & ~1, []).append(reg.base + off)
+        purged = 0
+        for e, srcs in sorted(sources.items()):
+            if all(self.covered.get(s) == ARM and self.covered.get(s + 2) == ARM and s not in self.pools
+                   for s in srcs):
+                fn = cibles[e]
+                self._why_fn(fn, "retirée : ses seuls pointeurs sont des instructions ARM (" +
+                             ", ".join(f"0x{s:08X}" for s in srcs) + ")")
+                self.refused.add((e, THUMB))
+                self.entries.discard(e)
+                self.evict(e)
+                purged += 1
+        if purged:
+            self.drain()
+        return purged
 
     def neighbourhood_mode(self, addr: int, skip_owner: int | None = None) -> int | None:
         """Mode du code qui entoure l'adresse. `skip_owner` : ignorer une fonction (celle dont on
@@ -1440,8 +1550,22 @@ class CodeMap:
             limit = min(self.code_end.get(name, len(d)), len(d))
             for off in range(0, limit - 3, 2):
                 addr = reg.base + off
-                if addr in self.covered or (addr & ~3) in self.pools or addr in self.entries:
+                if addr in self.covered or (addr & ~3) in self.pools or addr in self.entries or self.in_secure(addr):
                     continue
+                # `push {…, lr}` puis `sub sp, sp, #n` en ARM : une entrée de fonction, quel que soit le voisinage
+                # (que de faux fragments Thumb peuvent avoir faussé). Aucune vraie fonction Thumb de la carte ne
+                # recouvre ces deux mots : en Thumb, 0xE92D serait un suffixe de `blx` sans son préfixe.
+                if off % 4 == 0 and off + 8 <= len(d):
+                    w0, w1 = struct.unpack_from("<II", d, off)
+                    if (w0 & 0xFFFFC000) == 0xE92D4000 and (w1 & 0xFFFFF000) == 0xE24DD000:
+                        # une fonction à nombre variable d'arguments range d'abord r0-r3 (`push {r0-r3}`, sans lr) :
+                        # c'est là qu'elle commence, une instruction plus tôt
+                        avant = struct.unpack_from("<I", d, off - 4)[0] if off >= 4 else 0
+                        entree = addr - 4 if (avant & 0xFFFF4000) == 0xE92D0000 else addr
+                        if entree not in self.covered:
+                            self.seed(entree, ARM, "prologue-arm")
+                            added += 1
+                        continue
                 mode = self.neighbourhood_mode(addr)
                 if d[off + 1] == 0xB5 and mode == THUMB and len(self.disasm(addr, THUMB, 4)) == 4:
                     self.seed(addr, THUMB, "prologue")
@@ -1558,6 +1682,7 @@ class CodeMap:
             self.drain()
             if len(self.functions) == before:
                 break
+        self.purged += self.purge_instruction_pointers(region_names)
         self.repaired = self.repair()
         # amorces orphelines : proposées par le flot (appels, sauts de queue) puis laissées sans
         # fonction — leur propriétaire d'alors a été évincé, refusé ou coupé — reprises une fois

@@ -20,7 +20,7 @@ twice the draw distance, gamepad support, key remapping and mods.
 > other addresses and are refused.
 
 **Contents** — [Play](#play) · [Which ROM](#which-rom) · [Project status](#project-status-what-works-and-what-does-not) ·
-[What's new in 1.2](#whats-new-in-12) · [The launcher](#the-launcher) · [Controls](#controls) ·
+[What's new](#whats-new-in-121) · [The launcher](#the-launcher) · [Controls](#controls) ·
 [How it works](#how-it-works) · [For developers](#for-developers) · [License and legal](#license-and-legal-framework)
 
 ## Play
@@ -30,8 +30,8 @@ game's simulation runs on one core), 2 GB of free disk space while the game is b
 afterwards), and your copy of the European ROM — a `.nds` file. Nothing else: the package ships the tools
 that build the game (Python, CMake and GCC, in `outils/`).
 
-1. Download **`starfox-command-native-1.2-windows-x64.zip`** from the
-   [Releases](https://github.com/SerenityG4K/starfox-command-native/releases) page and unzip it anywhere.
+1. Download **`starfox-command-native-1.2.1-windows-x64.zip`** from the
+   [Releases](https://github.com/SerenityG4K/starfox-command-native/releases) page and unzip it anywhere (a path with spaces is fine since 1.2.1).
 2. Double-click **`lanceur.exe`** (the launcher). It speaks English, French or Japanese: switch at the top
    right (**EN · FR · 日本語**).
 3. Choose your ROM (**ROM › choose**, or *Settings › Browse…*). A copy trimmed to its useful data works too.
@@ -111,6 +111,16 @@ proven. With both processors native, 520,000 frames of long replays keep **ident
 and 1.1 GB of bit-identical sound** compared with the translation. The method is in
 [docs/en/reference.md](docs/en/reference.md).
 
+## What's new in 1.2.1
+
+A maintenance release. If you built the game with 1.2, the launcher asks you to build it again: its code
+changes slightly, the game itself does not.
+
+| | |
+|---|---|
+| **Build from any folder** | the bundled compiler failed when the port's folder had a space in its path (`C:\Users\Jean Dupont\…`, `D:\My games\…`). It now goes through the folder's short Windows name; on a drive without short names, the build says to move the folder instead of failing with a linker error |
+| **A cleaner code map** | five mapping pitfalls, found in another recompilation project, were looked for here — all five were present: 96 false functions removed (from the secure area's random bytes, ARM instructions read as Thumb pointers, constants read as ARM pointers, calls aimed at the overlay that shares the same addresses), 12 real functions found and 20 completed — among them the SDK's `scanf`, which had lost 4.5 KB to a false entry. Unresolvable jumps in the generated code drop from 42 to 19. The game plays exactly the same: identical memory fingerprints over seven recorded sessions, 92,400 frames. Details: [docs/en/reference.md](docs/en/reference.md), § 1 |
+
 ## What's new in 1.2
 
 | | |
@@ -130,6 +140,7 @@ and 1.1 GB of bit-identical sound** compared with the translation. The method is
 | `v1.0-jouable` | 2026-09-13 | the game can be played to the end: from boot to the credits, in all five languages, with sound and saving |
 | `v1.1` | 2026-09-22 | the whole game in native C; the display decoupled from the game, up to 240 frames per second; the launcher |
 | `v1.2` | 2026-11-09 | the first public release — everything above |
+| `v1.2.1` | 2026-11-29 | building from a folder with spaces in its path; a cleaner code map |
 
 ## The launcher
 

@@ -42,6 +42,24 @@ générateur ouvre désormais un point d'entrée sur **toute adresse pointée de
 la mémoire** (tables de rappels) et sur **toute cible d'appel relevée par la
 carte**. Cela a supprimé 176 et 72 arrêts en puissance.
 
+**Cinq pièges de la cartographie** (corrigés le 29/11/2026, à partir de défauts trouvés dans un autre projet de
+recompilation et cherchés ici) :
+
+| piège | ce qu'il faisait ici | la règle (`tools/nitro/codemap.py`) |
+|---|---|---|
+| la **zone sécurisée** (les 2 premiers Ko de l'ARM9) | déchiffrée dans la cartouche, mais faite d'octets aléatoires : 8 fausses fonctions (dont une de 574 octets). Elle abrite pourtant deux vrais talons d'appel système (`svc 3 ; bx lr` en `0x020001BE`, `svc 0xB ; bx lr` en `0x020006CA`), atteints par `bl` | dans `ARM9_SECURE`, seules les amorces du flot (`bl`, `blx`, `queue`, `manuel`, `entrée`) ; ni pointeurs, ni pools, ni prologues |
+| une **instruction ARM qui ressemble à un pointeur Thumb** | `andeq r4, r3, #1` s'écrit `0x02034001` : 4 fausses entrées Thumb, dont deux coupaient de vraies fonctions (`0x02033FF8`, `0x0208AF7C`) | en fin de carte, une fonction Thumb née d'un pointeur dont chaque occurrence est au milieu d'une instruction ARM connue est retirée (`purge_instruction_pointers`), et la réparation rend son code à la fonction coupée |
+| une **constante prise pour un pointeur ARM** | `0x02006400`, au milieu du `scanf` du SDK (`0x020058F8`) : elle lui prenait 4,5 Ko et laissait 372 octets de code hors de toute fonction (un saut sans destination possible). Trois autres cas | un candidat ARM qui lit un registre préservé (r4-r11) avant de l'écrire n'est pas une entrée (`arm_frame_dependent`) ; `push {…, lr}` suivi de `sub sp, sp, #n` en est une, quel que soit le voisinage (`prologue-arm`, une instruction plus tôt après un `push {r0-r3}`) |
+| un **appel vers un autre overlay du même emplacement** | les appels de l'ARM9 vers l'overlay 0 semés aussi dans l'overlay 1, qui partage ses adresses : 11 faux « appels » Thumb tombés sur du code ARM, 48 fragments derrière eux, la cartographie qui bouclait (amorces explorées 40 fois) et 8 vraies fonctions ARM étouffées ; ailleurs, deux fausses fonctions sur du remplissage (overlays 20 et 25) | une fonction qui commence par 8 octets nuls est refusée ; une conjecture Thumb, ou un appel venu d'ailleurs, qui tombe sur 4 mots de suite en `0xE…` (des instructions ARM) aussi — aucune vraie fonction Thumb de la carte ne commence ainsi |
+| une **table prise pour du code** | environ 70 fausses fonctions, surtout dans les données de l'overlay 1 ; le générateur de réécritures les refuse déjà (« instruction inconnue ») | inchangé : elles ne s'exécutent jamais |
+
+Bilan : 96 fausses fonctions retirées (plus une table de l'ARM7 lue comme du code), 12 vraies trouvées et 20
+complétées ; les sorties de bloc sans étiquette possible passent de 42 à 19 ; il reste deux boucles abandonnées par
+le garde-fou (overlay 1, `0x0216D6A6` ; overlay 11, `0x02235FBC`, déjà là avant). Un jeu construit avec cette carte
+garde les empreintes mémoire du jeu précédent sur sept parties enregistrées, 92 400 images (obs52, obs18,
+mission_anneaux, replay_modes, replay_options, replay_strat4, replay_singe) : les fonctions touchées ne s'y
+exécutent pas, ou s'y exécutent pareil. Les preuves des réécritures touchées sont à refaire.
+
 ---
 
 ## 2. Le moteur (`runtime/`, 7 700 lignes)

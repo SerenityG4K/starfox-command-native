@@ -33,7 +33,7 @@
 #include "images.h"
 #include "textes.h"
 
-#define VERSION L"1.2"
+#define VERSION L"1.2.1"
 
 #define ID_LANGUE   1000
 #define ID_ECHELLE  1001

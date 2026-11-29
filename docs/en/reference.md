@@ -43,6 +43,23 @@ generator now opens an entry point at **every address pointed to from memory**
 (callback tables) and at **every call target recorded by the map**. This removed
 176 and 72 potential stops respectively.
 
+**Five mapping pitfalls** (fixed on 2026-11-29, from defects found in another recompilation project and looked
+for here):
+
+| pitfall | what it did here | the rule (`tools/nitro/codemap.py`) |
+|---|---|---|
+| the **secure area** (the ARM9's first 2 KB) | decrypted in the ROM, but made of random bytes: 8 false functions (one of 574 bytes). It still holds two real system-call stubs (`svc 3 ; bx lr` at `0x020001BE`, `svc 0xB ; bx lr` at `0x020006CA`), reached by `bl` | inside `ARM9_SECURE`, only flow seeds (`bl`, `blx`, `queue`, `manuel`, `entrée`); no pointers, pools or prologues |
+| an **ARM instruction that looks like a Thumb pointer** | `andeq r4, r3, #1` encodes as `0x02034001`: 4 false Thumb entries, two of which cut real functions (`0x02033FF8`, `0x0208AF7C`) | at the end of the map, a Thumb function born from a pointer whose every occurrence sits inside a known ARM instruction is removed (`purge_instruction_pointers`); the repair hands its code back to the function it cut |
+| a **constant taken for an ARM pointer** | `0x02006400`, in the middle of the SDK's `scanf` (`0x020058F8`): it took 4.5 KB from it and left 372 bytes of code outside any function (a jump with no possible destination). Three other cases | an ARM candidate that reads a preserved register (r4-r11) before writing it is not an entry (`arm_frame_dependent`); `push {…, lr}` followed by `sub sp, sp, #n` is one, whatever the neighbourhood (`prologue-arm`, one instruction earlier after a `push {r0-r3}`) |
+| a **call into another overlay of the same slot** | the ARM9's calls into overlay 0 were also seeded into overlay 1, which shares its addresses: 11 false Thumb “calls” landing on ARM code, 48 fragments behind them, the mapping looping (seeds explored 40 times) and 8 real ARM functions smothered; elsewhere, two false functions on padding (overlays 20 and 25) | a function starting with 8 zero bytes is refused; so is a Thumb conjecture, or a call from elsewhere, that lands on 4 consecutive `0xE…` words (ARM instructions) — no real Thumb function of the map starts that way |
+| a **table taken for code** | about 70 false functions, mostly in overlay 1's data; the rewrite generator already refuses them (“unknown instruction”) | unchanged: they never run |
+
+Result: 96 false functions removed (plus one ARM7 table read as code), 12 real ones found and 20 completed;
+unresolvable block exits drop from 42 to 19; two loops remain, abandoned by the guard (overlay 1, `0x0216D6A6`;
+overlay 11, `0x02235FBC`, already there before). A game built with this map keeps the memory fingerprints of the
+previous one over seven recorded sessions, 92,400 frames: the functions involved do not run there, or run the
+same. The proofs of the affected rewrites have to be redone.
+
 ---
 
 ## 2. The engine (`runtime/`, 7,700 lines)

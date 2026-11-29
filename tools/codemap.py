@@ -26,6 +26,10 @@ NITRO_MAIN = 0x02000C24
 ARM9_CTORS = 0x020AB584
 # Fin approximative du code de l'ARM9 : au-delà, ce sont les données (.rodata/.data).
 ARM9_CODE_END = 0x020A6000
+# La zone sécurisée : les 2 premiers Ko de l'ARM9 (0x4000-0x47FF de la cartouche). Déchiffrée dans la cartouche, elle
+# n'est pourtant que du remplissage aléatoire, avec quelques talons d'appel système (`svc 3 ; bx lr` en 0x020001BE,
+# `svc 0xB ; bx lr` en 0x020006CA) que le vrai code atteint par `bl`.
+ARM9_SECURE = (0x02000000, 0x02000800)
 
 
 def map_arm7(rom: NdsRom, args, manual: dict, why: int | None) -> int:
@@ -161,6 +165,7 @@ def main() -> int:
     t0 = time.time()
     cm = CodeMap(memory)
     cm.watch = why
+    cm.secure = ARM9_SECURE
     seed_static(cm, memory, registries)
     for a in manual.get("arm9", set()) | manual.get("itcm", set()):
         cm.seed(a & ~1, THUMB if a & 1 else ARM, "manuel")
@@ -179,7 +184,7 @@ def main() -> int:
     print(f"  couverture ITCM : {cov} + {pools} sur {0x7B40}")
     print(f"  {len(cm.switch_sites)} sites de saut par registre")
     print(f"  réparation : {cm.repaired[0]} fonctions ré-explorées, {cm.repaired[1]} blocs coupés, "
-          f"{cm.repaired[2]} sorties sans étiquette")
+          f"{cm.repaired[2]} sorties sans étiquette ; {cm.purged} pointeurs Thumb nés d'instructions ARM retirés")
 
     unlabeled_overlays: list[str] = []
     static_calls: set[int] = set()      # appels des overlays vers le code statique (bit 0 : Thumb)
@@ -225,6 +230,7 @@ def main() -> int:
             for ov in overlays:
                 memory.map_overlay(ov.overlay_id)
                 ocm = CodeMap(memory)
+                ocm.secure = ARM9_SECURE
                 # emplacement partagé : les plages des autres overlays qui chevauchent celui-ci
                 ocm.shared = [(o.ram_address, o.ram_address + o.ram_size) for o in rom.overlays9
                               if o.overlay_id != ov.overlay_id and o.ram_address < ov.ram_address + ov.ram_size
@@ -305,7 +311,8 @@ def main() -> int:
                     total += cur_e - cur_s
                 print(f"tour {round_no + 1} ovl{ov.overlay_id:<2} : {len(in_ovl):5d} fonctions, {total:7d} octets sur {ov.ram_size:7d} "
                       f"({100 * total // max(1, ov.ram_size):3d} %), {time.time() - t1:.1f}s ; réparation "
-                      f"{ocm.repaired[0]} ré-explorées, {ocm.repaired[1]} blocs coupés, {ocm.repaired[2]} sans étiquette ; "
+                      f"{ocm.repaired[0]} ré-explorées, {ocm.repaired[1]} blocs coupés, {ocm.repaired[2]} sans étiquette, "
+                      f"{ocm.purged} pointeurs-instructions retirés ; "
                       f"{len(ocm.phantoms)} amorces écartées dont {sum(len(f.long_targets) for f in in_ovl.values())} cibles de bl longs")
             added = new_calls - cross_calls
             print(f"  tour {round_no + 1} : {len(added)} nouveaux appels croisés entre overlays")
@@ -329,13 +336,15 @@ def main() -> int:
         for t in sorted(static_calls):
             cm.seed(t & ~1, THUMB if t & 1 else ARM, "bl")
         for v in sorted(static_ptrs):
+            cm.external_ptrs.add(v & ~1)     # désignées par un mot d'overlay : la purge ne les juge pas
             cm.seed(v & ~1, THUMB, "ptr")
         cm.unlabeled = []
         cm.run(["arm9", "itcm"], {"arm9": ARM9_CODE_END - 0x02000000})
         if why is not None and cm.in_code(why):
             cm.explain(why)
         result["arm9"] = export(cm, "arm9")
-        print(f"tour final ARM9+ITCM : {len(cm.functions) - before} fonctions ajoutées "
+        print(f"tour final ARM9+ITCM : {len(cm.functions) - before} fonctions ajoutées, {cm.purged} pointeurs-instructions "
+              f"retirés en tout ; "
               f"({len(static_calls)} appels et {len(static_ptrs)} pointeurs venus des overlays) ; "
               f"{len(cm.functions)} au total")
 

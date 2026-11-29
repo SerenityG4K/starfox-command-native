@@ -51,7 +51,7 @@ import time
 from pathlib import Path
 
 RACINE = Path(__file__).resolve().parent.parent
-VERSION = "1.2"
+VERSION = "1.2.1"
 
 # La cartouche sur laquelle le portage a été construit : Star Fox Command (Europe) (En,Fr,De,Es,It),
 # code de jeu ASFP. L'empreinte porte sur ses données utiles (la taille écrite en 0x80 de l'en-tête) :
@@ -93,6 +93,19 @@ MESSAGES = {
                      "s'installent à part (MinGW-w64, CMake).",
                "ja": "ゲームの構築に必要なツールがありません：{manque}。outils/ に同梱されています。別途インストール"
                      "することもできます（MinGW-w64、CMake）。"},
+    "espaces": {"en": "the compiler cannot work from a folder whose path contains a space ({dossier}), and Windows has "
+                      "no short name for it on this drive. Move the port's folder to a path without spaces (for "
+                      "example C:\\Games\\starfox-command-native) and build the game again.",
+                "fr": "le compilateur ne sait pas travailler depuis un dossier dont le chemin contient un espace "
+                      "({dossier}), et Windows n'en garde pas de nom court sur ce disque. Déplacez le dossier du portage "
+                      "vers un chemin sans espace (par exemple C:\\Jeux\\starfox-command-native) et préparez le jeu à "
+                      "nouveau.",
+                "ja": "パスに空白を含むフォルダー（{dossier}）ではコンパイラが動作せず、このドライブではWindowsの短い名前も"
+                      "使えません。移植版のフォルダーを空白のないパス（例：C:\\Games\\starfox-command-native）に移動して、"
+                      "もう一度ゲームを準備してください。"},
+    "espaces_contournes": {"en": "the tools' folder contains a space: the compiler uses its short name",
+                           "fr": "le dossier des outils contient un espace : le compilateur passe par son nom court",
+                           "ja": "ツールのフォルダーに空白が含まれるため、コンパイラは短い名前を使います"},
     "demarrage": {"en": "step “{nom}” could not start {programme}: {e}",
                   "fr": "l'étape « {nom} » n'a pas pu démarrer {programme} : {e}",
                   "ja": "「{nom}」で {programme} を起動できませんでした：{e}"},
@@ -189,7 +202,42 @@ def chercher_outils(env: dict) -> dict:
         manque.append("mingw32-make / ninja")
     if manque:
         echouer(msg("outils", manque=", ".join(manque)))
+    trouve["cmake_en_plus"] = proteger_des_espaces(trouve["gcc"], env)
     return trouve
+
+
+def nom_court(chemin: str) -> str:
+    """Le nom court Windows (8.3) d'un chemin, sans espace quand le disque en garde ; le chemin tel quel sinon."""
+    if os.name != "nt":
+        return chemin
+    import ctypes
+    from ctypes import wintypes
+    f = ctypes.windll.kernel32.GetShortPathNameW
+    f.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+    f.restype = wintypes.DWORD
+    tampon = ctypes.create_unicode_buffer(32768)
+    return tampon.value if f(chemin, tampon, len(tampon)) else chemin
+
+
+def proteger_des_espaces(gcc: str, env: dict) -> list:
+    """GCC pour Windows ne sait pas lier quand son propre dossier contient un espace (« C:\\Users\\Jean Dupont\\… ») :
+    il ajoute `default-manifest.o` par une fonction de ses specs (`%:if-exists(…%s)`) dont le résultat est recoupé
+    aux espaces, et l'éditeur de liens cherche « C:/Users/Jean ». On lui donne alors son préfixe par le nom court
+    du dossier (GCC_EXEC_PREFIX), qui n'en a pas ; il retrouve les mêmes fichiers, le code produit est le même.
+    `windres`, qui compile l'icône, a le même défaut : il lance le préprocesseur pris à côté de lui par une ligne de
+    commande sans guillemets, coupée à l'espace ; on lui impose ce préprocesseur par son nom court (rendu comme
+    options pour CMake). Sans nom court (le disque n'en crée pas), on le dit plutôt que de laisser échouer."""
+    racine = str(Path(gcc).resolve().parent.parent)
+    if " " not in racine:
+        return []
+    court = nom_court(racine)
+    if " " in court:
+        echouer(msg("espaces", dossier=racine))
+    env["GCC_EXEC_PREFIX"] = court.replace("\\", "/") + "/lib/gcc/"
+    dire(f"  ({msg('espaces_contournes')} : {court})")
+    gcc_court = nom_court(str(Path(gcc).resolve()))
+    return ["-DCMAKE_RC_FLAGS=--preprocessor=" + gcc_court +
+            " --preprocessor-arg=-E --preprocessor-arg=-xc --preprocessor-arg=-DRC_INVOKED"]
 
 
 def lancer(nom: str, commande: list, journal: Path, env: dict, avance=None) -> subprocess.Popen:
@@ -321,7 +369,7 @@ def main() -> int:
     attendre(lancer("configuration", [outils["cmake"], "-S", "runtime", "-B", construction, *generateur,
                                       f"-DCMAKE_C_COMPILER={outils['gcc']}", f"-DCMAKE_CXX_COMPILER={outils['g++']}",
                                       "-DSFC_ARM7=ON", f"-DGENERATED_DIR={gen9}", f"-DGENERATED7_DIR={gen7}",
-                                      *option_icone],
+                                      *option_icone, *outils["cmake_en_plus"]],
                     prep / "journal_configuration.txt", env))
     vu = [-1]
 

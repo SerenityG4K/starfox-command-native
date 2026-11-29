@@ -22,7 +22,7 @@ modifiables et des mods.
 > japonaise…) placent leur code à d'autres adresses et sont refusées.
 
 **Sommaire** — [Jouer](#jouer) · [Quelle cartouche](#quelle-cartouche) ·
-[État du projet](#état-du-projet--ce-qui-marche-et-ce-qui-ne-marche-pas) · [Nouveautés de la 1.2](#nouveautés-de-la-12) ·
+[État du projet](#état-du-projet--ce-qui-marche-et-ce-qui-ne-marche-pas) · [Nouveautés](#nouveautés-de-la-121) ·
 [Le lanceur](#le-lanceur) · [Commandes](#commandes) · [Comment ça marche](#comment-ça-marche) ·
 [Pour les développeurs](#pour-les-développeurs) · [Licence et cadre légal](#licence-et-cadre-légal)
 
@@ -33,8 +33,8 @@ simulation du jeu tourne sur un cœur), 2 Go libres pendant la construction du j
 et votre copie de la cartouche européenne — un fichier `.nds`. Rien d'autre : le paquet livre les outils qui
 construisent le jeu (Python, CMake et GCC, dans `outils/`).
 
-1. Téléchargez **`starfox-command-native-1.2-windows-x64.zip`** sur la page
-   [Releases](https://github.com/SerenityG4K/starfox-command-native/releases) et décompressez-le où vous voulez.
+1. Téléchargez **`starfox-command-native-1.2.1-windows-x64.zip`** sur la page
+   [Releases](https://github.com/SerenityG4K/starfox-command-native/releases) et décompressez-le où vous voulez (un chemin avec des espaces convient depuis la 1.2.1).
 2. Double-cliquez sur **`lanceur.exe`**. Il parle anglais, français ou japonais : choisissez en haut à droite
    (**EN · FR · 日本語**).
 3. Désignez votre cartouche (**CARTOUCHE › choisir**, ou *Réglages › Parcourir…*). Une copie réduite à ses
@@ -119,6 +119,16 @@ ARM7 : 1 035 sur 1 039 réécrites, 871 prouvées. Les deux processeurs en natif
 parties rejouées gardent des **empreintes mémoire identiques et 1,1 Go de son identique au bit près** par
 rapport à la traduction. La méthode est dans [docs/reference.md](docs/reference.md).
 
+## Nouveautés de la 1.2.1
+
+Une version de maintenance. Si vous avez préparé le jeu avec la 1.2, le lanceur demande de le préparer à
+nouveau : son code change un peu, le jeu lui-même non.
+
+| | |
+|---|---|
+| **Préparer depuis n'importe quel dossier** | le compilateur livré échouait quand le chemin du dossier du portage contenait un espace (`C:\Users\Jean Dupont\…`, `D:\Mes jeux\…`). Il passe désormais par le nom court Windows du dossier ; sur un disque qui n'en a pas, la préparation demande de déplacer le dossier au lieu d'échouer sur une erreur de l'éditeur de liens |
+| **Une carte du code plus juste** | cinq pièges de la cartographie, trouvés dans un autre projet de recompilation, ont été cherchés ici — les cinq y étaient : 96 fausses fonctions retirées (nées des octets aléatoires de la zone sécurisée, d'instructions ARM lues comme des pointeurs Thumb, de constantes lues comme des pointeurs ARM, d'appels destinés à l'overlay qui partage les mêmes adresses), 12 vraies trouvées et 20 complétées — dont le `scanf` du SDK, qui avait perdu 4,5 Ko au profit d'une fausse entrée. Les sauts que le code généré ne savait pas résoudre passent de 42 à 19. Le jeu se joue exactement pareil : empreintes mémoire identiques sur sept parties enregistrées, 92 400 images. Le détail : [docs/reference.md](docs/reference.md), § 1 |
+
 ## Nouveautés de la 1.2
 
 | | |
@@ -138,6 +148,7 @@ rapport à la traduction. La méthode est dans [docs/reference.md](docs/referenc
 | `v1.0-jouable` | 13/09/2026 | le jeu se termine : du démarrage au générique, dans les cinq langues, avec le son et la sauvegarde |
 | `v1.1` | 22/09/2026 | le jeu entier en C natif ; l'affichage détaché du jeu, jusqu'à 240 images par seconde ; le lanceur |
 | `v1.2` | 09/11/2026 | la première version publique — tout ce qui précède |
+| `v1.2.1` | 29/11/2026 | la préparation depuis un dossier dont le chemin a des espaces ; une carte du code plus juste |
 
 ## Le lanceur
 
